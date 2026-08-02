@@ -1,0 +1,1195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>UFO Farm Abduction</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none;
+        }
+        html, body {
+            width: 100%;
+            height: 100%;
+            background-color: #030308;
+            color: #ffffff;
+            font-family: 'Courier New', Courier, monospace;
+            overflow: hidden;
+        }
+        #game-container {
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+</head>
+<body>
+
+<div id="game-container"></div>
+
+<script>
+class MainScene extends Phaser.Scene {
+    constructor() {
+        super({ key: 'MainScene' });
+    }
+
+    create() {
+        this.score = 0;
+        this.level = 1;
+        this.health = 100;
+        this.maxHealth = 100;
+        this.animalsRemaining = 0;
+        this.isGameOver = false;
+        this.isPaused = false;
+
+        this.shieldActive = false;
+        this.shieldTimer = null;
+        this.beamBoostActive = false;
+        this.beamBoostTimer = null;
+
+        this.isAbducting = false;
+        this.touchTarget = null;
+
+        // Escalation Tracking
+        this.totalLevelFarmers = 0;
+        this.abductedFarmerCount = 0;
+        this.policeSpawned = false;
+        this.militarySpawned = false;
+
+        // Depth Layering
+        this.envContainer = this.add.container(0, 0).setDepth(0);
+        this.lightingLayer = this.add.graphics().setDepth(1);
+        this.beamGraphics = this.add.graphics().setDepth(2);
+        
+        this.animals = this.physics.add.group();
+        this.farmers = this.physics.add.group();
+        this.bullets = this.physics.add.group();
+        this.powerUps = this.physics.add.group();
+
+        this.initAudio();
+        this.generateProceduralTextures();
+        this.initParticleSystems();
+
+        const startX = this.scale.width / 2;
+        const startY = this.scale.height * 0.2;
+        this.ufo = this.physics.add.sprite(startX, startY, 'ufoDetailedTexture').setDepth(20);
+        this.ufo.setSize(52, 22);
+        this.ufo.setCollideWorldBounds(true);
+
+        this.shieldGraphics = this.add.graphics().setDepth(21);
+        this.ufoEmitter.startFollow(this.ufo, 0, 12);
+
+        this.input.addPointer(2);
+
+        this.cursors = this.input.keyboard.createCursorKeys();
+        this.wasd = this.input.keyboard.addKeys({
+            up: Phaser.Input.Keyboard.KeyCodes.W,
+            down: Phaser.Input.Keyboard.KeyCodes.S,
+            left: Phaser.Input.Keyboard.KeyCodes.A,
+            right: Phaser.Input.Keyboard.KeyCodes.D
+        });
+        this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+
+        this.createHUD();
+        this.createMobileControls();
+
+        // Collisions
+        this.physics.add.overlap(this.bullets, this.ufo, this.handleBulletHit, null, this);
+        this.physics.add.overlap(this.powerUps, this.ufo, this.handlePowerUpCollect, null, this);
+
+        // Handle screen resizing dynamically
+        this.scale.on('resize', this.handleResize, this);
+
+        this.startLevel();
+    }
+
+    generateProceduralTextures() {
+        const ufoG = this.make.graphics({ x: 0, y: 0, add: false });
+        ufoG.fillStyle(0x00ffff, 0.85);
+        ufoG.fillCircle(30, 14, 14);
+        ufoG.fillStyle(0xffffff, 0.6);
+        ufoG.fillCircle(26, 10, 5);
+        ufoG.fillStyle(0x666677, 1);
+        ufoG.fillEllipse(30, 24, 56, 18);
+        ufoG.fillStyle(0x9999aa, 1);
+        ufoG.fillEllipse(30, 22, 50, 14);
+        ufoG.fillStyle(0xff0055, 1); ufoG.fillCircle(12, 24, 3);
+        ufoG.fillStyle(0x00ffaa, 1); ufoG.fillCircle(24, 26, 3);
+        ufoG.fillStyle(0xffff00, 1); ufoG.fillCircle(36, 26, 3);
+        ufoG.fillStyle(0xff0055, 1); ufoG.fillCircle(48, 24, 3);
+        ufoG.generateTexture('ufoDetailedTexture', 60, 36);
+
+        const bulletG = this.make.graphics({ x: 0, y: 0, add: false });
+        bulletG.fillStyle(0xff0000, 1);
+        bulletG.fillCircle(8, 8, 8);
+        bulletG.fillStyle(0xffff00, 1);
+        bulletG.fillCircle(8, 8, 4);
+        bulletG.generateTexture('bulletTexture', 16, 16);
+
+        const pG = this.make.graphics({ x: 0, y: 0, add: false });
+        pG.fillStyle(0x00ffff, 1);
+        pG.fillCircle(4, 4, 4);
+        pG.generateTexture('thrusterParticle', 8, 8);
+
+        const bG = this.make.graphics({ x: 0, y: 0, add: false });
+        bG.fillStyle(0xff3300, 1);
+        bG.fillCircle(3, 3, 3);
+        bG.generateTexture('bulletParticle', 6, 6);
+    }
+
+    initParticleSystems() {
+        this.ufoParticles = this.add.particles(0, 0, 'thrusterParticle', {
+            speedY: { min: 40, max: 120 },
+            speedX: { min: -15, max: 15 },
+            scale: { start: 1, end: 0 },
+            alpha: { start: 0.8, end: 0 },
+            lifespan: 300,
+            blendMode: 'ADD'
+        }).setDepth(15);
+        this.ufoEmitter = this.ufoParticles;
+
+        this.bulletParticles = this.add.particles(0, 0, 'bulletParticle', {
+            speed: 10,
+            scale: { start: 1, end: 0 },
+            alpha: { start: 0.6, end: 0 },
+            lifespan: 250,
+            blendMode: 'ADD'
+        }).setDepth(15);
+    }
+
+    createHUD() {
+        const w = this.scale.width;
+        this.hudBg = this.add.graphics().setDepth(100);
+        this.hudBg.fillStyle(0x000000, 0.65);
+        this.hudBg.fillRect(0, 0, w, 42);
+
+        this.scoreText = this.add.text(16, 11, 'SCORE: 0', { fontSize: '15px', color: '#00ff00', fontFamily: 'Courier New' }).setDepth(101);
+        this.levelText = this.add.text(w * 0.3, 11, 'LEVEL: 1', { fontSize: '15px', color: '#ffffff', fontFamily: 'Courier New' }).setDepth(101);
+        this.animalsText = this.add.text(w * 0.5, 11, 'TARGETS: 0', { fontSize: '15px', color: '#ffff00', fontFamily: 'Courier New' }).setDepth(101);
+
+        this.hullLabelText = this.add.text(w - 280, 11, 'HULL:', { fontSize: '15px', color: '#ff0000', fontFamily: 'Courier New' }).setDepth(101);
+        
+        this.pauseBtnText = this.add.text(w - 25, 21, '⏸', {
+            fontSize: '24px', color: '#ffffff'
+        }).setOrigin(0.5).setDepth(101).setInteractive({ useHandCursor: true });
+
+        this.pauseBtnText.on('pointerdown', () => this.togglePause());
+
+        this.healthBarGraphics = this.add.graphics().setDepth(101);
+        this.updateHealthBar();
+    }
+
+    togglePause() {
+        if (this.isGameOver) return;
+
+        this.isPaused = !this.isPaused;
+
+        if (this.isPaused) {
+            this.physics.pause();
+            this.tweens.pauseAll();
+            this.time.paused = true;
+            this.ufoParticles.pause();
+            this.bulletParticles.pause();
+            
+            this.isAbducting = false;
+            this.beamGraphics.clear();
+
+            this.showPauseMenu();
+        } else {
+            this.physics.resume();
+            this.tweens.resumeAll();
+            this.time.paused = false;
+            this.ufoParticles.resume();
+            this.bulletParticles.resume();
+
+            this.hidePauseMenu();
+        }
+    }
+
+    showPauseMenu() {
+        const w = this.scale.width;
+        const h = this.scale.height;
+
+        this.pauseOverlay = this.add.graphics().setDepth(300);
+        this.pauseOverlay.fillStyle(0x000000, 0.85);
+        this.pauseOverlay.fillRect(0, 0, w, h);
+
+        this.pauseTitle = this.add.text(w / 2, h * 0.35, 'PAUSED', {
+            fontSize: '48px', color: '#ffffff', fontStyle: 'bold', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setDepth(301);
+
+        this.resumeBtn = this.add.text(w / 2, h * 0.5, '[ RESUME ]', {
+            fontSize: '28px', color: '#00ff66', fontStyle: 'bold', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setInteractive({ useHandCursor: true }).setDepth(301);
+
+        this.exitBtn = this.add.text(w / 2, h * 0.6, '[ EXIT GAME ]', {
+            fontSize: '28px', color: '#ff0055', fontStyle: 'bold', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setInteractive({ useHandCursor: true }).setDepth(301);
+
+        this.resumeBtn.on('pointerdown', () => this.togglePause());
+
+        this.exitBtn.on('pointerdown', () => this.exitGame());
+    }
+
+    exitGame() {
+        // Destroy game instance / canvas
+        this.game.destroy(true);
+
+        // Native mobile app exit support (Cordova / Capacitor)
+        if (navigator.app && navigator.app.exitApp) {
+            navigator.app.exitApp();
+        } else if (navigator.device && navigator.device.exitApp) {
+            navigator.device.exitApp();
+        } else {
+            // Web / Browser attempt to close tab
+            window.close();
+
+            // Display exit message if browser prevents window.close()
+            document.body.innerHTML = `
+                <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; height:100vh; background-color:#030308; color:#00ff66; font-family:'Courier New', monospace; text-align:center;">
+                    <h1 style="font-size:36px; margin-bottom:12px;">GAME EXITED</h1>
+                    <p style="color:#888888; font-size:16px;">You may close this window or return to your app screen.</p>
+                </div>
+            `;
+        }
+    }
+
+    hidePauseMenu() {
+        if (this.pauseOverlay) this.pauseOverlay.destroy();
+        if (this.pauseTitle) this.pauseTitle.destroy();
+        if (this.resumeBtn) this.resumeBtn.destroy();
+        if (this.exitBtn) this.exitBtn.destroy();
+    }
+
+    createMobileControls() {
+        const w = this.scale.width;
+        const h = this.scale.height;
+
+        const btnX = w - 80;
+        const btnY = h - 80;
+
+        this.btnGlow = this.add.circle(btnX, btnY, 52, 0x00ff66, 0.25).setDepth(100);
+        this.btnBg = this.add.circle(btnX, btnY, 44, 0x113311, 0.85).setDepth(100);
+        this.btnBg.setStrokeStyle(3, 0x00ff66, 0.9);
+
+        this.btnText = this.add.text(btnX, btnY, 'BEAM', {
+            fontSize: '18px', color: '#00ff66', fontStyle: 'bold', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setDepth(101);
+
+        const hitRadius = 90;
+
+        const checkBeamProximity = (pointer) => {
+            if (!pointer.isDown) return false;
+            const dist = Phaser.Math.Distance.Between(pointer.x, pointer.y, this.btnBg.x, this.btnBg.y);
+            return dist <= hitRadius;
+        };
+
+        const updateBeamState = () => {
+            if (this.isPaused) {
+                this.isAbducting = false;
+                this.btnBg.setFillStyle(0x113311, 0.85);
+                this.btnText.setColor('#00ff66');
+                return;
+            }
+
+            let active = false;
+
+            if (checkBeamProximity(this.input.activePointer)) active = true;
+            if (this.input.pointer1 && checkBeamProximity(this.input.pointer1)) active = true;
+            if (this.input.pointer2 && checkBeamProximity(this.input.pointer2)) active = true;
+
+            this.isAbducting = active;
+
+            if (active) {
+                this.btnBg.setFillStyle(0x00ff66, 0.9);
+                this.btnText.setColor('#000000');
+            } else {
+                this.btnBg.setFillStyle(0x113311, 0.85);
+                this.btnText.setColor('#00ff66');
+            }
+        };
+
+        this.input.on('pointerdown', (pointer) => {
+            if (this.isPaused) return;
+
+            const distToBtn = Phaser.Math.Distance.Between(pointer.x, pointer.y, this.btnBg.x, this.btnBg.y);
+            if (distToBtn <= hitRadius) {
+                updateBeamState();
+            } else {
+                if (pointer.y > 45) {
+                    this.touchTarget = { x: pointer.x, y: pointer.y };
+                }
+            }
+        });
+
+        this.input.on('pointermove', (pointer) => {
+            if (this.isPaused) return;
+
+            if (pointer.isDown) {
+                const distToBtn = Phaser.Math.Distance.Between(pointer.x, pointer.y, this.btnBg.x, this.btnBg.y);
+                if (distToBtn > hitRadius && pointer.y > 45) {
+                    this.touchTarget = { x: pointer.x, y: pointer.y };
+                }
+                updateBeamState();
+            }
+        });
+
+        this.input.on('pointerup', () => {
+            if (this.isPaused) return;
+            
+            updateBeamState();
+            if (!this.input.activePointer.isDown && (!this.input.pointer1 || !this.input.pointer1.isDown)) {
+                this.touchTarget = null;
+            }
+        });
+    }
+
+    handleResize(gameSize) {
+        const w = gameSize.width;
+        const h = gameSize.height;
+
+        this.cameras.main.setSize(w, h);
+        this.physics.world.setBounds(0, 0, w, h);
+
+        if (this.btnBg) {
+            this.btnBg.setPosition(w - 80, h - 80);
+            this.btnGlow.setPosition(w - 80, h - 80);
+            this.btnText.setPosition(w - 80, h - 80);
+        }
+        
+        if (this.pauseBtnText) {
+            this.pauseBtnText.setPosition(w - 25, 21);
+        }
+
+        this.buildEnvironment(this.level);
+
+        if (this.hudBg) {
+            this.hudBg.clear();
+            this.hudBg.fillStyle(0x000000, 0.65);
+            this.hudBg.fillRect(0, 0, w, 42);
+            this.levelText.setX(w * 0.3);
+            this.animalsText.setX(w * 0.5);
+            this.hullLabelText.setX(w - 280);
+            this.updateHealthBar();
+        }
+        
+        if (this.isPaused) {
+            this.hidePauseMenu();
+            this.showPauseMenu();
+        }
+
+        const groundY = h - 85;
+        this.animals.getChildren().forEach(a => {
+            if (!a.isBeingAbducted) a.setY(groundY + 10);
+        });
+        this.farmers.getChildren().forEach(f => {
+            if (!f.isBeingAbducted) f.setY(groundY);
+        });
+    }
+
+    updateHealthBar() {
+        const w = this.scale.width;
+        this.healthBarGraphics.clear();
+        
+        const barX = w - 210;
+        
+        this.healthBarGraphics.lineStyle(2, 0xffffff, 1);
+        this.healthBarGraphics.strokeRect(barX, 11, 140, 18);
+
+        let color = 0x00ff00;
+        if (this.health < 40) color = 0xff0000;
+        else if (this.health < 70) color = 0xffff00;
+
+        const width = Math.max(0, (this.health / this.maxHealth) * 136);
+        this.healthBarGraphics.fillStyle(color, 1);
+        this.healthBarGraphics.fillRect(barX + 2, 13, width, 14);
+    }
+
+    buildEnvironment(level) {
+        this.envContainer.removeAll(true);
+        const w = this.scale.width;
+        const h = this.scale.height;
+        const themeIndex = (level - 1) % 4;
+        const g = this.add.graphics();
+        const groundY = h - 80;
+
+        if (themeIndex === 0) {
+            g.fillGradientStyle(0x030312, 0x030312, 0x0a0a28, 0x0a0a28, 1);
+            g.fillRect(0, 0, w, h);
+            for (let i = 0; i < 80; i++) {
+                g.fillStyle(0xffffff, Phaser.Math.FloatBetween(0.2, 0.8));
+                g.fillRect(Phaser.Math.Between(0, w), Phaser.Math.Between(0, groundY - 40), 2, 2);
+            }
+            g.fillStyle(0x661111, 1); g.fillRect(w - 180, groundY - 80, 100, 80);
+            g.fillStyle(0x330000, 1); g.fillTriangle(w - 190, groundY - 80, w - 130, groundY - 130, w - 70, groundY - 80);
+            g.fillStyle(0xffffff, 0.8); g.fillRect(w - 150, groundY - 50, 40, 50);
+            g.fillStyle(0x113311, 1); g.fillRect(0, groundY, w, 80);
+            g.fillStyle(0x1e4d1e, 1); g.fillRect(0, groundY - 10, w, 10);
+        } else if (themeIndex === 1) {
+            g.fillGradientStyle(0x3d1e4e, 0x3d1e4e, 0x9e4747, 0xc1683e, 1);
+            g.fillRect(0, 0, w, h);
+            g.fillStyle(0x522323, 1); g.fillRect(80, groundY - 140, 180, 140); g.fillRect(w - 270, groundY - 100, 220, 100);
+            g.fillStyle(0x234223, 1); g.fillRect(120, groundY - 40, 8, 30); g.fillRect(114, groundY - 30, 20, 6);
+            g.fillStyle(0x8a5229, 1); g.fillRect(0, groundY, w, 80);
+            g.fillStyle(0xa66535, 1); g.fillRect(0, groundY - 10, w, 10);
+        } else if (themeIndex === 2) {
+            g.fillGradientStyle(0x3a82f7, 0x3a82f7, 0x82b3ff, 0xaecf00, 1);
+            g.fillRect(0, 0, w, h);
+            g.fillStyle(0xffffff, 0.85);
+            g.fillCircle(150, 100, 30); g.fillCircle(180, 90, 40); g.fillCircle(210, 100, 30);
+            g.fillStyle(0xcc2222, 1); g.fillRect(100, groundY - 90, 110, 80);
+            g.fillStyle(0x880000, 1); g.fillTriangle(90, groundY - 90, 155, groundY - 140, 220, groundY - 90);
+            g.fillStyle(0x228b22, 1); g.fillRect(0, groundY, w, 80);
+            g.fillStyle(0x32cd32, 1); g.fillRect(0, groundY - 10, w, 10);
+        } else if (themeIndex === 3) {
+            g.fillGradientStyle(0x220033, 0x110022, 0x440055, 0x660066, 1);
+            g.fillRect(0, 0, w, h);
+            for (let i = 0; i < 90; i++) {
+                g.fillStyle(0x00ffff, Phaser.Math.FloatBetween(0.3, 0.9));
+                g.fillRect(Phaser.Math.Between(0, w), Phaser.Math.Between(0, groundY - 40), 2, 2);
+            }
+            g.fillStyle(0xff00bb, 0.8);
+            g.fillCircle(200, groundY - 20, 15); g.fillCircle(220, groundY - 30, 20);
+            g.fillStyle(0x441155, 1); g.fillRect(0, groundY, w, 80);
+            g.fillStyle(0x771199, 1); g.fillRect(0, groundY - 10, w, 10);
+        }
+
+        this.envContainer.add(g);
+    }
+
+    updateLightingOverlay() {
+        this.lightingLayer.clear();
+        const w = this.scale.width;
+        const h = this.scale.height;
+        const themeIndex = (this.level - 1) % 4;
+        const ambientAlpha = (themeIndex === 0 || themeIndex === 3) ? 0.35 : 0.10;
+
+        this.lightingLayer.fillStyle(0x000005, ambientAlpha);
+        this.lightingLayer.fillRect(0, 0, w, h);
+
+        this.lightingLayer.fillStyle(0x00ffff, 0.15);
+        this.lightingLayer.fillCircle(this.ufo.x, this.ufo.y, 70);
+
+        this.powerUps.getChildren().forEach(pUp => {
+            this.lightingLayer.fillStyle(0xffff00, 0.25);
+            this.lightingLayer.fillCircle(pUp.x, pUp.y, 25);
+        });
+    }
+
+    initAudio() {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        this.audioCtx = new AudioContext();
+    }
+
+    playSound(type) {
+        if (!this.audioCtx) return;
+        if (this.audioCtx.state === 'suspended') this.audioCtx.resume();
+
+        const osc = this.audioCtx.createOscillator();
+        const gain = this.audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(this.audioCtx.destination);
+        const now = this.audioCtx.currentTime;
+
+        if (type === 'abduct') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(250, now);
+            osc.frequency.exponentialRampToValueAtTime(900, now + 0.18);
+            gain.gain.setValueAtTime(0.2, now);
+            gain.gain.linearRampToValueAtTime(0.01, now + 0.18);
+            osc.start(now); osc.stop(now + 0.18);
+        } else if (type === 'shoot') {
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(500, now);
+            osc.frequency.exponentialRampToValueAtTime(100, now + 0.12);
+            gain.gain.setValueAtTime(0.12, now);
+            gain.gain.linearRampToValueAtTime(0.01, now + 0.12);
+            osc.start(now); osc.stop(now + 0.12);
+        } else if (type === 'hit') {
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(150, now);
+            osc.frequency.linearRampToValueAtTime(30, now + 0.25);
+            gain.gain.setValueAtTime(0.3, now);
+            gain.gain.linearRampToValueAtTime(0.01, now + 0.25);
+            osc.start(now); osc.stop(now + 0.25);
+        } else if (type === 'powerup') {
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(350, now);
+            osc.frequency.setValueAtTime(550, now + 0.08);
+            osc.frequency.setValueAtTime(850, now + 0.16);
+            gain.gain.setValueAtTime(0.2, now);
+            gain.gain.linearRampToValueAtTime(0.01, now + 0.25);
+            osc.start(now); osc.stop(now + 0.25);
+        } else if (type === 'stun') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(150, now);
+            osc.frequency.setValueAtTime(300, now + 0.05);
+            gain.gain.setValueAtTime(0.2, now);
+            gain.gain.linearRampToValueAtTime(0.01, now + 0.15);
+            osc.start(now); osc.stop(now + 0.15);
+        }
+    }
+
+    startLevel() {
+        this.animals.clear(true, true);
+        this.farmers.clear(true, true);
+        this.bullets.clear(true, true);
+        this.powerUps.clear(true, true);
+
+        // Reset Escalation Trackers
+        this.abductedFarmerCount = 0;
+        this.policeSpawned = false;
+        this.militarySpawned = false;
+
+        this.buildEnvironment(this.level);
+
+        const targetAnimals = 5 + Math.floor(this.level * 2.5);
+        const initialFarmers = 1 + Math.floor(this.level / 2);
+
+        this.animalsRemaining = targetAnimals;
+        this.animalsText.setText(`TARGETS: ${this.animalsRemaining}`);
+        this.levelText.setText(`LEVEL: ${this.level}`);
+
+        for (let i = 0; i < targetAnimals; i++) this.spawnAnimal();
+        for (let i = 0; i < initialFarmers; i++) this.spawnFarmer();
+
+        // Track total farmer encounters needed for 25% and 75% thresholds
+        this.totalLevelFarmers = initialFarmers + targetAnimals;
+
+        const levelMsg = this.add.text(this.scale.width / 2, this.scale.height * 0.4, `WAVE ${this.level}`, {
+            fontSize: '52px', color: '#00ff00', fontStyle: 'bold', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setDepth(101);
+
+        this.tweens.add({
+            targets: levelMsg,
+            alpha: 0,
+            y: this.scale.height * 0.3,
+            duration: 1800,
+            ease: 'Power2',
+            onComplete: () => levelMsg.destroy()
+        });
+    }
+
+    spawnAnimal() {
+        const w = this.scale.width;
+        const groundY = this.scale.height - 75;
+        const x = Phaser.Math.Between(50, w - 50);
+
+        const type = Phaser.Math.Between(0, 2);
+        let emoji = '🐄';
+        if (type === 1) emoji = '🐑';
+        if (type === 2) emoji = '🐖';
+
+        const animal = this.add.text(x, groundY, emoji, { fontSize: '26px' }).setOrigin(0.5).setDepth(10);
+        this.physics.add.existing(animal);
+
+        animal.body.setAllowGravity(false);
+        animal.body.setCollideWorldBounds(true);
+        animal.isBeingAbducted = false;
+
+        animal.walkDirection = Phaser.Math.Between(0, 1) === 0 ? -1 : 1;
+        animal.moveTimer = this.time.addEvent({
+            delay: Phaser.Math.Between(1500, 4000),
+            loop: true,
+            callback: () => {
+                if (!animal.isBeingAbducted) animal.walkDirection = Phaser.Math.Between(-1, 1);
+            }
+        });
+
+        this.animals.add(animal);
+    }
+
+    spawnFarmer() {
+        const w = this.scale.width;
+        const groundY = this.scale.height - 85;
+        const x = Phaser.Math.Between(50, w - 50);
+
+        const farmer = this.add.text(x, groundY, '👨‍🌾', { fontSize: '28px' }).setOrigin(0.5).setDepth(11);
+        this.physics.add.existing(farmer);
+
+        farmer.body.setAllowGravity(false);
+        farmer.body.setCollideWorldBounds(true);
+        farmer.direction = Phaser.Math.Between(0, 1) === 0 ? -1 : 1;
+        farmer.speed = Phaser.Math.Between(45, 95) + (this.level * 5);
+        
+        farmer.isBeingAbducted = false;
+        farmer.isStunned = false;
+        farmer.wasAirborne = false;
+
+        const fireRate = Math.max(1000, 3400 - (this.level * 200));
+        farmer.shootTimer = this.time.addEvent({
+            delay: Phaser.Math.Between(fireRate - 300, fireRate + 300),
+            loop: true,
+            callback: () => this.farmerShoot(farmer)
+        });
+
+        this.farmers.add(farmer);
+    }
+
+    farmerShoot(farmer) {
+        if (this.isGameOver || !farmer.active || farmer.isStunned || this.isPaused) return;
+
+        const flash = this.add.circle(farmer.x, farmer.y - 12, 8, 0xffff00).setDepth(12);
+        this.time.delayedCall(60, () => flash.destroy());
+
+        const bullet = this.bullets.create(farmer.x, farmer.y - 12, 'bulletTexture');
+        bullet.setDepth(15);
+        bullet.setCircle(8);
+
+        bullet.body.setAllowGravity(false);
+        bullet.body.setCollideWorldBounds(false);
+
+        const speed = 280 + (this.level * 15);
+        this.physics.moveToObject(bullet, this.ufo, speed);
+
+        this.bulletParticles.startFollow(bullet);
+        this.playSound('shoot');
+
+        this.time.delayedCall(4000, () => {
+            if (bullet && bullet.active) bullet.destroy();
+        });
+    }
+
+    spawnPoliceVehicle() {
+        const w = this.scale.width;
+        const groundY = this.scale.height - 85;
+        const startFromLeft = Phaser.Math.Between(0, 1) === 0;
+        const startX = startFromLeft ? -60 : w + 60;
+        const targetX = startFromLeft ? Phaser.Math.Between(100, w * 0.4) : Phaser.Math.Between(w * 0.6, w - 100);
+
+        this.showFloatingText(w / 2, 80, '🚨 POLICE DISPATCHED! 🚨', '#ff0055');
+
+        const police = this.add.text(startX, groundY, '🚔', { fontSize: '36px' }).setOrigin(0.5).setDepth(12);
+        this.physics.add.existing(police);
+
+        // Siren Light Animation
+        const sirenLight = this.add.circle(startX, groundY - 20, 10, 0x0055ff, 0.6).setDepth(13);
+        this.tweens.add({
+            targets: sirenLight,
+            alpha: 0.1,
+            yoyo: true,
+            repeat: -1,
+            duration: 150
+        });
+
+        // Drive Onscreen
+        this.tweens.add({
+            targets: [police, sirenLight],
+            x: targetX,
+            duration: 1200,
+            ease: 'Power2',
+            onComplete: () => {
+                // Fire targeting bursts at the UFO
+                const policeShootTimer = this.time.addEvent({
+                    delay: Math.max(600, 1400 - (this.level * 100)),
+                    loop: true,
+                    callback: () => {
+                        if (this.isGameOver || !police.active || this.isPaused) return;
+                        
+                        // Toggle Siren Color
+                        sirenLight.setFillStyle(sirenLight.fillColor === 0x0055ff ? 0xff0000 : 0x0055ff);
+
+                        const bullet = this.bullets.create(police.x, police.y - 10, 'bulletTexture');
+                        bullet.setDepth(15);
+                        bullet.setCircle(8);
+                        bullet.body.setAllowGravity(false);
+                        
+                        this.physics.moveToObject(bullet, this.ufo, 320 + (this.level * 15));
+                        this.bulletParticles.startFollow(bullet);
+                        this.playSound('shoot');
+
+                        this.time.delayedCall(4000, () => {
+                            if (bullet && bullet.active) bullet.destroy();
+                        });
+                    }
+                });
+
+                // Drive Offscreen after 5-10 seconds
+                const stayDuration = Phaser.Math.Between(5000, 10000);
+                this.time.delayedCall(stayDuration, () => {
+                    policeShootTimer.remove();
+                    const exitX = startFromLeft ? w + 80 : -80;
+
+                    this.tweens.add({
+                        targets: [police, sirenLight],
+                        x: exitX,
+                        duration: 1400,
+                        ease: 'Power2',
+                        onComplete: () => {
+                            police.destroy();
+                            sirenLight.destroy();
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    spawnMilitaryPlane() {
+        const w = this.scale.width;
+        const flyY = Phaser.Math.Between(70, 140);
+        const startFromLeft = Phaser.Math.Between(0, 1) === 0;
+        const startX = startFromLeft ? -80 : w + 80;
+        const exitX = startFromLeft ? w + 100 : -100;
+
+        this.showFloatingText(w / 2, 80, '✈️ MILITARY INTERCEPTOR INBOUND! ✈️', '#ffff00');
+
+        const plane = this.add.text(startX, flyY, '✈️', { fontSize: '42px' }).setOrigin(0.5).setDepth(14);
+        if (!startFromLeft) plane.setFlipX(true);
+        this.physics.add.existing(plane);
+
+        const stayDuration = Phaser.Math.Between(5000, 10000);
+
+        // Fly Across Sky
+        this.tweens.add({
+            targets: plane,
+            x: exitX,
+            duration: stayDuration,
+            ease: 'Linear',
+            onComplete: () => plane.destroy()
+        });
+
+        // Heavy Rapid Air-to-Air Strafing
+        const jetShootTimer = this.time.addEvent({
+            delay: Math.max(450, 900 - (this.level * 50)),
+            loop: true,
+            callback: () => {
+                if (this.isGameOver || !plane.active || this.isPaused) return;
+
+                const bullet = this.bullets.create(plane.x, plane.y + 10, 'bulletTexture');
+                bullet.setDepth(15);
+                bullet.setCircle(8);
+                bullet.body.setAllowGravity(false);
+
+                this.physics.moveToObject(bullet, this.ufo, 380 + (this.level * 20));
+                this.bulletParticles.startFollow(bullet);
+                this.playSound('shoot');
+
+                this.time.delayedCall(4000, () => {
+                    if (bullet && bullet.active) bullet.destroy();
+                });
+            }
+        });
+
+        this.time.delayedCall(stayDuration, () => jetShootTimer.remove());
+    }
+
+    spawnPowerUp(x, y, guaranteed = false) {
+        if (!guaranteed && Phaser.Math.Between(1, 100) > 40) return;
+
+        const types = [
+            { key: 'SHIELD', emoji: '🛡️' },
+            { key: 'BEAM', emoji: '⚡' },
+            { key: 'HEAL', emoji: '🔧' }
+        ];
+        const chosen = types[Phaser.Math.Between(0, types.length - 1)];
+
+        const pUp = this.add.text(x, y - 10, chosen.emoji, { fontSize: '24px' }).setOrigin(0.5).setDepth(12);
+        this.physics.add.existing(pUp);
+        pUp.type = chosen.key;
+
+        this.tweens.add({
+            targets: pUp,
+            scale: 1.25,
+            yoyo: true,
+            repeat: -1,
+            duration: 400
+        });
+
+        pUp.body.setAllowGravity(false);
+        pUp.body.setVelocityY(-35);
+        this.powerUps.add(pUp);
+
+        this.time.delayedCall(12000, () => {
+            if (pUp.active) pUp.destroy();
+        });
+    }
+
+    handlePowerUpCollect(ufo, powerUp) {
+        const type = powerUp.type;
+        powerUp.destroy();
+        this.playSound('powerup');
+
+        if (type === 'SHIELD') {
+            this.shieldActive = true;
+            if (this.shieldTimer) this.shieldTimer.remove();
+            this.shieldTimer = this.time.delayedCall(8000, () => this.shieldActive = false);
+            this.showFloatingText(ufo.x, ufo.y - 30, 'SHIELD MATRIX!', '#00ffff');
+        } else if (type === 'BEAM') {
+            this.beamBoostActive = true;
+            if (this.beamBoostTimer) this.beamBoostTimer.remove();
+            this.beamBoostTimer = this.time.delayedCall(10000, () => this.beamBoostActive = false);
+            this.showFloatingText(ufo.x, ufo.y - 30, 'HYPER BEAM!', '#ffff00');
+        } else if (type === 'HEAL') {
+            this.health = Math.min(this.maxHealth, this.health + 30);
+            this.updateHealthBar();
+            this.showFloatingText(ufo.x, ufo.y - 30, '+30 HULL', '#00ff00');
+        }
+    }
+
+    showFloatingText(x, y, message, color) {
+        const txt = this.add.text(x, y, message, {
+            fontSize: '18px', color: color, fontStyle: 'bold', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setDepth(102);
+
+        this.tweens.add({
+            targets: txt,
+            y: y - 45,
+            alpha: 0,
+            duration: 1400,
+            onComplete: () => txt.destroy()
+        });
+    }
+
+    update() {
+        if (this.isGameOver || this.isPaused) return;
+
+        this.handleUFOControls();
+        this.handleFarmersAI();
+        this.handleTractorBeam();
+        this.renderShieldOverlay();
+        this.updateLightingOverlay();
+    }
+
+    handleUFOControls() {
+        const speed = 280;
+        const maxFlightY = this.scale.height - 120;
+        this.ufo.body.setVelocity(0);
+
+        if (this.touchTarget) {
+            const dist = Phaser.Math.Distance.Between(this.ufo.x, this.ufo.y, this.touchTarget.x, this.touchTarget.y);
+            if (dist > 10) {
+                const clampedTargetY = Math.min(this.touchTarget.y, maxFlightY);
+                this.physics.moveTo(this.ufo, this.touchTarget.x, clampedTargetY, speed);
+            }
+        } else {
+            if (this.cursors.left.isDown || this.wasd.left.isDown) this.ufo.body.setVelocityX(-speed);
+            else if (this.cursors.right.isDown || this.wasd.right.isDown) this.ufo.body.setVelocityX(speed);
+
+            if (this.cursors.up.isDown || this.wasd.up.isDown) this.ufo.body.setVelocityY(-speed);
+            else if (this.cursors.down.isDown || this.wasd.down.isDown) {
+                if (this.ufo.y < maxFlightY) this.ufo.body.setVelocityY(speed);
+            }
+        }
+    }
+
+    handleFarmersAI() {
+        const w = this.scale.width;
+        this.farmers.getChildren().forEach(farmer => {
+            if (!farmer.isBeingAbducted && !farmer.isStunned) {
+                farmer.x += farmer.direction * (farmer.speed / 60);
+                if (farmer.x <= 30) { farmer.x = 30; farmer.direction = 1; }
+                else if (farmer.x >= w - 30) { farmer.x = w - 30; farmer.direction = -1; }
+            }
+        });
+
+        this.animals.getChildren().forEach(animal => {
+            if (!animal.isBeingAbducted) {
+                animal.x += animal.walkDirection * 0.45;
+                animal.x = Phaser.Math.Clamp(animal.x, 20, w - 20);
+            }
+        });
+    }
+
+    handleTractorBeam() {
+        this.beamGraphics.clear();
+        const h = this.scale.height;
+
+        if (this.isAbducting || this.spaceKey.isDown) {
+            const beamTopWidth = 14;
+            const beamBottomWidth = this.beamBoostActive ? 150 : 75;
+            const beamHeight = h - this.ufo.y;
+
+            const ufoX = this.ufo.x;
+            const ufoY = this.ufo.y + 12;
+
+            const x3 = ufoX + beamBottomWidth / 2;
+            const y3 = ufoY + beamHeight;
+            const x4 = ufoX - beamBottomWidth / 2;
+            const y4 = ufoY + beamHeight;
+
+            const beamColor = this.beamBoostActive ? 0xffff00 : 0x00ff66;
+            this.beamGraphics.fillStyle(beamColor, 0.35);
+            this.beamGraphics.fillTriangle(ufoX, ufoY, x3, y3, x4, y4);
+
+            this.beamGraphics.lineStyle(2, beamColor, 0.85);
+            this.beamGraphics.lineBetween(ufoX, ufoY, x4, y4);
+            this.beamGraphics.lineBetween(ufoX, ufoY, x3, y3);
+
+            const liftSpeed = this.beamBoostActive ? 5.2 : 3.0;
+
+            // Lift Animals
+            this.animals.getChildren().forEach(animal => {
+                const dy = animal.y - ufoY;
+                if (dy > 0) {
+                    const progress = dy / beamHeight;
+                    const currentBeamWidth = beamTopWidth + (beamBottomWidth - beamTopWidth) * progress;
+
+                    if (Math.abs(animal.x - ufoX) <= currentBeamWidth / 2) {
+                        animal.isBeingAbducted = true;
+                        animal.y -= liftSpeed;
+                        animal.x += (ufoX - animal.x) * 0.06;
+
+                        if (Phaser.Math.Distance.Between(animal.x, animal.y, this.ufo.x, this.ufo.y) < 25) {
+                            this.abductAnimal(animal);
+                        }
+                    } else {
+                        this.dropAnimal(animal);
+                    }
+                } else {
+                    this.dropAnimal(animal);
+                }
+            });
+
+            // Lift Farmers
+            this.farmers.getChildren().forEach(farmer => {
+                const dy = farmer.y - ufoY;
+                if (dy > 0) {
+                    const progress = dy / beamHeight;
+                    const currentBeamWidth = beamTopWidth + (beamBottomWidth - beamTopWidth) * progress;
+
+                    if (Math.abs(farmer.x - ufoX) <= currentBeamWidth / 2) {
+                        farmer.isBeingAbducted = true;
+                        farmer.wasAirborne = true;
+                        farmer.y -= liftSpeed;
+                        farmer.x += (ufoX - farmer.x) * 0.06;
+
+                        if (Phaser.Math.Distance.Between(farmer.x, farmer.y, this.ufo.x, this.ufo.y) < 25) {
+                            this.abductFarmer(farmer);
+                        }
+                    } else {
+                        this.dropFarmer(farmer);
+                    }
+                } else {
+                    this.dropFarmer(farmer);
+                }
+            });
+
+            // BEAM MAGNETISM FOR POWER-UPS
+            this.powerUps.getChildren().forEach(pUp => {
+                const dy = pUp.y - ufoY;
+                if (dy > 0) {
+                    const progress = dy / beamHeight;
+                    const currentBeamWidth = beamTopWidth + (beamBottomWidth - beamTopWidth) * progress;
+
+                    if (Math.abs(pUp.x - ufoX) <= currentBeamWidth / 2) {
+                        pUp.body.setVelocityY(-220);
+                        pUp.x += (ufoX - pUp.x) * 0.08;
+                    } else {
+                        pUp.body.setVelocityY(-35);
+                    }
+                }
+            });
+
+        } else {
+            this.animals.getChildren().forEach(animal => this.dropAnimal(animal));
+            this.farmers.getChildren().forEach(farmer => this.dropFarmer(farmer));
+            this.powerUps.getChildren().forEach(pUp => pUp.body.setVelocityY(-35));
+        }
+    }
+
+    dropAnimal(animal) {
+        const groundY = this.scale.height - 75;
+        animal.isBeingAbducted = false;
+        if (animal.y < groundY) {
+            animal.y += 4;
+            if (animal.y > groundY) animal.y = groundY;
+        }
+    }
+
+    dropFarmer(farmer) {
+        const groundY = this.scale.height - 85;
+        farmer.isBeingAbducted = false;
+        if (farmer.y < groundY) {
+            farmer.y += 5.5;
+            if (farmer.y >= groundY) {
+                farmer.y = groundY;
+                if (farmer.wasAirborne && !farmer.isStunned) {
+                    this.stunFarmer(farmer);
+                }
+            }
+        }
+    }
+
+    stunFarmer(farmer) {
+        farmer.wasAirborne = false;
+        farmer.isStunned = true;
+        this.playSound('stun');
+
+        const stunStars = this.add.text(farmer.x, farmer.y - 20, '💫', { fontSize: '18px' }).setOrigin(0.5).setDepth(12);
+
+        this.spawnPowerUp(farmer.x, farmer.y - 20, true);
+        this.showFloatingText(farmer.x, farmer.y - 30, 'STUNNED!', '#ffff00');
+
+        this.time.delayedCall(4000, () => {
+            farmer.isStunned = false;
+            stunStars.destroy();
+        });
+    }
+
+    checkEscalations() {
+        const ratio = this.abductedFarmerCount / Math.max(1, this.totalLevelFarmers);
+
+        // 25% Threshold -> Police Cruiser
+        if (ratio >= 0.25 && !this.policeSpawned) {
+            this.policeSpawned = true;
+            this.spawnPoliceVehicle();
+        }
+
+        // 75% Threshold -> Military Jet
+        if (ratio >= 0.75 && !this.militarySpawned) {
+            this.militarySpawned = true;
+            this.spawnMilitaryPlane();
+        }
+    }
+
+    abductAnimal(animal) {
+        const cx = animal.x;
+        const cy = animal.y;
+
+        animal.destroy();
+        this.playSound('abduct');
+
+        this.score += 100;
+        this.animalsRemaining--;
+        this.scoreText.setText(`SCORE: ${this.score}`);
+        this.animalsText.setText(`TARGETS: ${this.animalsRemaining}`);
+
+        this.showFloatingText(cx, cy, '+100', '#00ff00');
+
+        this.spawnFarmer();
+        this.spawnPowerUp(cx, cy);
+
+        if (this.animalsRemaining <= 0) {
+            this.levelUp();
+        }
+    }
+
+    abductFarmer(farmer) {
+        const cx = farmer.x;
+        const cy = farmer.y;
+
+        farmer.destroy();
+        this.playSound('abduct');
+
+        this.score += 250;
+        this.scoreText.setText(`SCORE: ${this.score}`);
+
+        this.showFloatingText(cx, cy, '+250 FARMER!', '#00ffff');
+        this.spawnPowerUp(cx, cy, true);
+
+        // Increment Abducted Farmers & Trigger Milestones
+        this.abductedFarmerCount++;
+        this.checkEscalations();
+    }
+
+    levelUp() {
+        this.level++;
+        this.health = Math.min(this.maxHealth, this.health + 25);
+        this.updateHealthBar();
+
+        this.time.delayedCall(500, () => {
+            this.startLevel();
+        });
+    }
+
+    renderShieldOverlay() {
+        this.shieldGraphics.clear();
+        if (this.shieldActive) {
+            this.shieldGraphics.lineStyle(3, 0x00ffff, 0.9);
+            this.shieldGraphics.fillStyle(0x00ffff, 0.25);
+            this.shieldGraphics.fillCircle(this.ufo.x, this.ufo.y, 34);
+            this.shieldGraphics.strokeCircle(this.ufo.x, this.ufo.y, 34);
+        }
+    }
+
+    handleBulletHit(ufo, bullet) {
+        bullet.destroy();
+
+        if (this.shieldActive) {
+            this.playSound('powerup');
+            this.showFloatingText(ufo.x, ufo.y + 20, 'BLOCKED!', '#00ffff');
+            return;
+        }
+
+        this.health -= 10;
+        this.updateHealthBar();
+        this.playSound('hit');
+
+        this.cameras.main.shake(150, 0.015);
+
+        this.tweens.add({
+            targets: this.ufo,
+            alpha: 0.2,
+            yoyo: true,
+            duration: 70,
+            repeat: 2
+        });
+
+        if (this.health <= 0) {
+            this.triggerGameOver();
+        }
+    }
+
+    triggerGameOver() {
+        this.isGameOver = true;
+        this.physics.pause();
+        this.ufoParticles.stop();
+
+        const w = this.scale.width;
+        const h = this.scale.height;
+
+        const overlay = this.add.graphics().setDepth(200);
+        overlay.fillStyle(0x000000, 0.88);
+        overlay.fillRect(0, 0, w, h);
+
+        this.add.text(w / 2, h * 0.3, 'GAME OVER', {
+            fontSize: '56px', color: '#ff0000', fontStyle: 'bold', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setDepth(201);
+
+        this.add.text(w / 2, h * 0.42, `FINAL SCORE: ${this.score}`, {
+            fontSize: '24px', color: '#ffffff', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setDepth(201);
+
+        this.add.text(w / 2, h * 0.49, `WAVES SURVIVED: ${this.level - 1}`, {
+            fontSize: '20px', color: '#888888', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setDepth(201);
+
+        const restartBtn = this.add.text(w / 2, h * 0.62, '[ RESTART GAME ]', {
+            fontSize: '28px', color: '#00ff00', fontStyle: 'bold', fontFamily: 'Courier New'
+        }).setOrigin(0.5).setInteractive({ useHandCursor: true }).setDepth(201);
+
+        restartBtn.on('pointerdown', () => this.scene.restart());
+    }
+}
+
+const config = {
+    type: Phaser.AUTO,
+    parent: 'game-container',
+    scale: {
+        mode: Phaser.Scale.RESIZE,
+        width: '100%',
+        height: '100%',
+        autoCenter: Phaser.Scale.CENTER_BOTH
+    },
+    physics: {
+        default: 'arcade',
+        arcade: {
+            gravity: { y: 0 },
+            debug: false
+        }
+    },
+    scene: MainScene
+};
+
+const game = new Phaser.Game(config);
+</script>
+
+</body>
+</html>
