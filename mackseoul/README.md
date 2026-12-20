@@ -1,7 +1,7 @@
 # MackSeoul Website
 
-Dedicated directory for the MackSeoul developer website. Existing repository projects are independent and should remain unchanged.
+Static developer website. All files are scoped to this directory.
 
-Planned pages: homepage, applications, customer support, and application-specific privacy policies.
+Pages: home, apps, Cardora, VCard Native, support, privacy information.
 
-Website content and publication verification are pending.
+Pending owner inputs: approved logo asset, public support email/phone, verified application privacy policies. Verify GitHub Pages deployment before relying on public URLs.
